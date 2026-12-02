@@ -442,19 +442,22 @@ input:focus {
 }
 
 .col-preco {
-  min-width: 190px;
-}
-
-.grupo-preco {
-  display: grid;
-  gap: 4px;
-  max-width: 240px;
+  min-width: 100px;
 }
 
 .rotulo-preco {
+  display: none;
   color: var(--muted);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 600;
+}
+
+.valor-cartao {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .campo-preco {
@@ -1310,15 +1313,14 @@ body[data-tema="noturno"] .aviso-venda {
 
   .col-preco {
     grid-column: 1 / -1;
-    width: 100%;
-  }
-
-  .grupo-preco {
-    max-width: none;
+    display: grid;
+    grid-template-columns: 55px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
   }
 
   .rotulo-preco {
-    font-size: 0.75rem;
+    display: block;
   }
 
   .col-qtd {

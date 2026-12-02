@@ -8,6 +8,10 @@ const ABA_HISTORICO = "Historico";
 const ABA_VENDAS = "vendas";
 const ABA_AFAZERES = "Afazeres";
 
+const COLUNA_PIX = 4;
+const COLUNA_CARTAO = 5;
+const COLUNA_IMAGEM_PADRAO = 6;
+
 // Escolhe a planilha ativa quando o script está vinculado a ela ou abre outra pelo ID.
 function obterPlanilha() {
   return SPREADSHEET_ID
@@ -22,39 +26,30 @@ function responderJson(objeto) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-// Localiza preço e imagem pelo cabeçalho, mantendo compatibilidade com a planilha antiga.
 function obterColunasEstoque(aba) {
-  const ultimaColuna = Math.max(4, aba.getLastColumn());
-  const cabecalhos = aba.getRange(1, 1, 1, ultimaColuna).getDisplayValues()[0]
-    .map((valor) => normalizarChaveVenda(valor));
-  let colunaPreco = cabecalhos.findIndex((valor) => valor.includes("preco") || valor.includes("valor")) + 1;
-  let colunaImagem = cabecalhos.findIndex((valor) => valor.includes("imagem") || valor.includes("foto")) + 1;
+  const ultimaColuna = Math.max(COLUNA_IMAGEM_PADRAO, aba.getLastColumn());
+  const cabecalhos = aba.getRange(1, COLUNA_IMAGEM_PADRAO, 1, ultimaColuna - COLUNA_CARTAO)
+    .getDisplayValues()[0];
+  const indiceImagem = cabecalhos.findIndex((valor) => {
+    const chave = normalizarChaveVenda(valor);
+    return chave.includes("imagem") || chave.includes("foto");
+  });
+  return {
+    ultimaColuna,
+    colunaImagem: indiceImagem < 0 ? COLUNA_IMAGEM_PADRAO : COLUNA_IMAGEM_PADRAO + indiceImagem,
+  };
+}
 
-  // Sem cabeçalho de imagem, tenta localizar URLs antes de recorrer à última coluna antiga.
-  if (!colunaImagem && aba.getLastRow() >= 2) {
-    const linhasAmostra = Math.min(20, aba.getLastRow() - 1);
-    for (let coluna = 4; coluna <= ultimaColuna && !colunaImagem; coluna++) {
-      const valores = aba.getRange(2, coluna, linhasAmostra, 1).getDisplayValues();
-      if (valores.some((linha) => /^https?:\/\//i.test(String(linha[0] ?? "").trim()))) {
-        colunaImagem = coluna;
-      }
-    }
+// Converte o preço digitado em número para que a fórmula de Cartão possa usá-lo.
+function converterPrecoPix(texto) {
+  if (!texto) return "";
+  if (texto.length > 100) return null;
+  const valor = texto.replace(/^R\$\s*/i, "").trim();
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(valor)) {
+    return Number(valor.replace(/\./g, "").replace(",", "."));
   }
-  if (!colunaImagem) colunaImagem = ultimaColuna;
-  if (!colunaPreco) {
-    const candidatas = [];
-    for (let coluna = 4; coluna <= ultimaColuna; coluna++) {
-      if (coluna !== colunaImagem) candidatas.push(coluna);
-    }
-    if (candidatas.length === 1) colunaPreco = candidatas[0];
-  }
-  if (colunaImagem === colunaPreco) {
-    const alternativaImagem = Array.from({ length: Math.max(0, ultimaColuna - 3) }, (_, indice) => indice + 4)
-      .find((coluna) => coluna !== colunaPreco);
-    colunaImagem = alternativaImagem || 0;
-  }
-
-  return { ultimaColuna, colunaPreco, colunaImagem };
+  if (/^\d+([,.]\d{1,2})?$/.test(valor)) return Number(valor.replace(",", "."));
+  return null;
 }
 
 // Lê o estoque ou a lista de afazeres sem expor dados da aba Usuarios.
@@ -76,9 +71,7 @@ function doGet(e) {
 
     const colunas = obterColunasEstoque(aba);
     const valores = aba.getRange(2, 1, ultimaLinha - 1, colunas.ultimaColuna).getValues();
-    const precos = colunas.colunaPreco
-      ? aba.getRange(2, colunas.colunaPreco, ultimaLinha - 1, 1).getDisplayValues()
-      : [];
+    const precos = aba.getRange(2, COLUNA_PIX, ultimaLinha - 1, 2).getDisplayValues();
     const itens = [];
 
     for (let i = 0; i < valores.length; i++) {
@@ -95,7 +88,7 @@ function doGet(e) {
         ? String(linha[colunas.colunaImagem - 1] ?? "").trim()
         : "";
       const imagem = /^https?:\/\//i.test(imagemBruta) ? imagemBruta : "";
-      const preco = colunas.colunaPreco ? String(precos[i][0] ?? "").trim() : "";
+      const [precoPix, precoCartao] = precos[i].map((preco) => preco.trim());
 
       itens.push({
         id: "linha-" + linhaPlanilha,
@@ -103,7 +96,8 @@ function doGet(e) {
         nome: nome,
         cor: cor,
         quantidade: qtd,
-        preco: preco,
+        precoPix,
+        precoCartao,
         imagem: imagem
       });
     }
@@ -159,7 +153,7 @@ function doPost(e) {
     if (acao === "removerproduto") {
       return removerProduto(ss, usuario, dados.produto);
     }
-    if (acao !== "salvar") {
+    if (acao !== "salvarestoque" && acao !== "salvar") {
       return responderJson({ ok: false, mensagem: "Ação não reconhecida." });
     }
 
@@ -172,70 +166,78 @@ function doPost(e) {
       return responderJson({ ok: false, mensagem: "Aba 'Estoque' não encontrada." });
     }
 
-    const colunasEstoque = obterColunasEstoque(abaEstoque);
-
-    // Confere os preços de todas as linhas antes de gravar qualquer alteração.
+    const alteracoesValidadas = [];
+    const ultimaLinha = abaEstoque.getLastRow();
+    // Valida todos os preços antes de gravar qualquer alteração.
     for (const item of alteracoes) {
       const linha = Number(item.linha);
-      if (!Number.isInteger(linha) || linha < 2 || linha > abaEstoque.getLastRow()) continue;
-      const precoAnterior = String(item.precoAnterior ?? "").trim();
-      const precoNovo = String(item.precoNovo ?? "").trim();
-      if (item.precoNovo === undefined || precoNovo === precoAnterior) continue;
-      if (precoNovo.length > 100 || precoNovo.split("/").length > 2) {
-        return responderJson({ ok: false, mensagem: "Informe até dois preços, PIX e cartão, separados por uma única barra (/)." });
+      if (!Number.isInteger(linha) || linha < 2 || linha > ultimaLinha) continue;
+
+      if (acao === "salvar" && item.precoNovo !== undefined &&
+          String(item.precoNovo ?? "").trim() !== String(item.precoAnterior ?? "").trim()) {
+        return responderJson({ ok: false, mensagem: "Atualize o site para editar o preço PIX." });
       }
-      if (!colunasEstoque.colunaPreco) {
-        return responderJson({ ok: false, mensagem: "A coluna de preço não foi encontrada na aba Estoque." });
+
+      const precoPixAnterior = String(item.precoPixAnterior ?? "").trim();
+      const precoPixNovo = String(item.precoPixNovo ?? "").trim();
+      const alterouPix = item.precoPixNovo !== undefined && precoPixNovo !== precoPixAnterior;
+      let precoPix = null;
+      if (alterouPix) {
+        precoPix = converterPrecoPix(precoPixNovo);
+        if (precoPix === null) {
+          return responderJson({ ok: false, mensagem: "Informe um valor válido para o PIX. Exemplo: 100,00." });
+        }
+        const precoPixAtual = abaEstoque.getRange(linha, COLUNA_PIX).getDisplayValue().trim();
+        if (precoPixAtual !== precoPixAnterior) {
+          return responderJson({ ok: false, mensagem: "O preço PIX deste produto mudou na planilha. Recarregue o estoque e tente novamente." });
+        }
       }
-      const precoAtual = String(abaEstoque.getRange(linha, colunasEstoque.colunaPreco).getDisplayValue() ?? "").trim();
-      if (precoAtual !== precoAnterior) {
-        return responderJson({ ok: false, mensagem: "O preço deste produto mudou na planilha. Recarregue o estoque e tente novamente." });
-      }
+      alteracoesValidadas.push({ item, linha, precoPix });
     }
 
-    // Aplica alterações da tela de estoque e prepara o histórico dos valores anteriores/novos.
     const registrosHistorico = [];
+    const itensSalvos = [];
 
-    for (const item of alteracoes) {
-      const linha = Number(item.linha);
-      const novaQtd = Math.max(0, parseInt(item.quantidadeNova, 10) || 0);
-      const precoAnterior = String(item.precoAnterior ?? "").trim();
-      const precoNovo = String(item.precoNovo ?? "").trim();
-      const alterouPreco = item.precoNovo !== undefined && precoNovo !== precoAnterior;
-
-      if (!Number.isInteger(linha) || linha < 2 || linha > abaEstoque.getLastRow()) {
-        continue;
-      }
-      // Coluna 3 = Quantidade
+    for (const { item, linha, precoPix } of alteracoesValidadas) {
       const celulaQtd = abaEstoque.getRange(linha, 3);
       const qtdAnterior = Math.max(0, parseInt(celulaQtd.getValue(), 10) || 0);
-      const celulaPreco = alterouPreco
-        ? abaEstoque.getRange(linha, colunasEstoque.colunaPreco)
-        : null;
+      const novaQtd = Math.max(0, parseInt(item.quantidadeNova, 10) || 0);
+      const alterouQtd = item.quantidadeAnterior === undefined || novaQtd !== Number(item.quantidadeAnterior);
+      const quantidade = alterouQtd ? novaQtd : qtdAnterior;
 
-      if (novaQtd !== qtdAnterior) celulaQtd.setValue(novaQtd);
-      if (alterouPreco) celulaPreco.setValue(textoSeguroPlanilha(precoNovo));
+      if (precoPix !== null) abaEstoque.getRange(linha, COLUNA_PIX).setValue(precoPix);
 
-      if (novaQtd !== qtdAnterior) {
+      if (quantidade !== qtdAnterior) {
+        celulaQtd.setValue(quantidade);
         registrosHistorico.push([
           new Date(),
           usuario.nome,
           String(item.nome ?? abaEstoque.getRange(linha, 1).getValue()),
           String(item.cor ?? abaEstoque.getRange(linha, 2).getValue()),
           qtdAnterior,
-          novaQtd
+          quantidade
         ]);
       }
+      itensSalvos.push({ linha, quantidade });
     }
 
     if (registrosHistorico.length > 0) {
       registrarHistorico(ss, registrosHistorico);
     }
 
+    // Aplica as gravações e lê o resultado calculado na coluna E.
+    SpreadsheetApp.flush();
+    for (const item of itensSalvos) {
+      const [[precoPix, precoCartao]] = abaEstoque.getRange(item.linha, COLUNA_PIX, 1, 2).getDisplayValues();
+      item.precoPix = precoPix.trim();
+      item.precoCartao = precoCartao.trim();
+    }
+
     return responderJson({
       ok: true,
       mensagem: "Estoque atualizado com sucesso.",
-      funcionario: usuario.nome
+      funcionario: usuario.nome,
+      itens: itensSalvos
     });
   } catch (erro) {
     return responderJson({ ok: false, mensagem: "Erro ao salvar: " + erro.message });
@@ -306,149 +308,70 @@ function removerAfazer(ss, idRecebido) {
   return responderJson({ ok: true });
 }
 
-// Adiciona as cores enviadas; variantes existentes recebem a quantidade na mesma linha.
+// Cadastra uma combinação de nome e cor com quantidade e valor PIX iniciais.
 function adicionarProduto(ss, usuario, produto) {
-  if (!produto || typeof produto !== "object") {
-    return responderJson({ ok: false, mensagem: "Dados do produto inválidos." });
-  }
+  const nome = String(produto?.nome ?? "").trim();
+  const cor = String(produto?.cor ?? "").trim();
+  const quantidade = Number(produto?.quantidade);
+  const precoPix = converterPrecoPix(String(produto?.precoPix ?? "").trim());
 
-  const nome = String(produto.nome ?? "").trim();
-  const imagem = String(produto.imagem ?? "").trim();
-  const quantidade = Number(produto.quantidade);
-  const coresRecebidas = Array.isArray(produto.cores) ? produto.cores : [];
-  const cores = [];
-  const chavesCores = new Set();
-
-  if (!nome || nome.length > 150) {
-    return responderJson({ ok: false, mensagem: "Informe um nome de produto válido (até 150 caracteres)." });
+  const nomeNormalizado = normalizarChaveVenda(nome);
+  const corNormalizada = normalizarChaveVenda(cor);
+  if (!nomeNormalizado || nome.length > 150) {
+    return responderJson({ ok: false, mensagem: "Informe o nome do produto." });
   }
-  if (!Number.isSafeInteger(quantidade) || quantidade < 0) {
-    return responderJson({ ok: false, mensagem: "A quantidade deve ser um número inteiro igual ou maior que zero." });
+  if (!corNormalizada || cor.length > 100 || /[,;\r\n]/.test(cor)) {
+    return responderJson({ ok: false, mensagem: "Informe uma cor por vez." });
   }
-  if (coresRecebidas.length === 0 || coresRecebidas.length > 50) {
-    return responderJson({ ok: false, mensagem: "Informe de 1 a 50 cores para o produto." });
+  if (!Number.isSafeInteger(quantidade) || quantidade < 1) {
+    return responderJson({ ok: false, mensagem: "A quantidade deve ser um número inteiro maior que zero." });
   }
-  if (imagem && (imagem.length > 2000 || !/^https?:\/\/\S+$/i.test(imagem))) {
-    return responderJson({ ok: false, mensagem: "O link da foto deve ser um endereço HTTP ou HTTPS válido." });
-  }
-  for (const corBruta of coresRecebidas) {
-    const cor = String(corBruta ?? "").trim();
-    const chaveCor = normalizarChaveVenda(cor);
-    if (!cor || cor.length > 100) {
-      return responderJson({ ok: false, mensagem: "Cada cor precisa ter entre 1 e 100 caracteres." });
-    }
-    if (!chavesCores.has(chaveCor)) {
-      chavesCores.add(chaveCor);
-      cores.push(cor);
-    }
-  }
-  if (cores.length === 0) {
-    return responderJson({ ok: false, mensagem: "Informe ao menos uma cor válida." });
+  if (precoPix === null || precoPix === "") {
+    return responderJson({ ok: false, mensagem: "Informe um valor válido para o PIX. Exemplo: 100,00." });
   }
 
   const abaEstoque = ss.getSheetByName(ABA_ESTOQUE);
   if (!abaEstoque) return responderJson({ ok: false, mensagem: "Aba 'Estoque' não encontrada." });
 
   const ultimaLinha = abaEstoque.getLastRow();
-  const colunasEstoque = obterColunasEstoque(abaEstoque);
-  const colunaImagem = colunasEstoque.colunaImagem;
-  const ultimaColuna = colunasEstoque.ultimaColuna;
-  const dadosEstoque = ultimaLinha >= 2
-    ? abaEstoque.getRange(2, 1, ultimaLinha - 1, ultimaColuna).getValues()
-    : [];
-  const linhasPorChave = new Map();
-  for (let indice = 0; indice < dadosEstoque.length; indice++) {
-    const nomeAtual = String(dadosEstoque[indice][0] ?? "").trim();
-    const corAtual = String(dadosEstoque[indice][1] ?? "").trim();
-    if (!nomeAtual) continue;
-    const chave = chaveProdutoVenda(nomeAtual, corAtual);
-    if (!linhasPorChave.has(chave)) linhasPorChave.set(chave, []);
-    linhasPorChave.get(chave).push({ linha: indice + 2, valores: dadosEstoque[indice] });
+  const dadosEstoque = ultimaLinha >= 2 ? abaEstoque.getRange(2, 1, ultimaLinha - 1, 2).getValues() : [];
+  const jaExiste = dadosEstoque.some(([nomeAtual, corAtual]) =>
+    normalizarChaveVenda(nomeAtual) === nomeNormalizado && normalizarChaveVenda(corAtual) === corNormalizada
+  );
+  if (jaExiste) {
+    return responderJson({ ok: false, mensagem: "Já existe um produto com esse nome e essa cor." });
   }
 
-  const atualizacoes = [];
-  const novasLinhas = [];
-  for (const cor of cores) {
-    const chave = chaveProdutoVenda(nome, cor);
-    const existentes = linhasPorChave.get(chave) || [];
-    if (existentes.length > 1) {
-      return responderJson({
-        ok: false,
-        mensagem: `Há mais de uma linha para ${nome} (${cor}). Corrija as duplicatas antes de adicionar o produto.`,
-      });
-    }
-    if (existentes.length === 1) {
-      const existente = existentes[0];
-      const quantidadeAnterior = Math.max(0, parseInt(existente.valores[2], 10) || 0);
-      const quantidadeNova = quantidadeAnterior + quantidade;
-      if (!Number.isSafeInteger(quantidadeNova)) {
-        return responderJson({ ok: false, mensagem: `A quantidade final de ${nome} (${cor}) excede o limite permitido.` });
-      }
-      atualizacoes.push({
-        linha: existente.linha,
-        valoresOriginais: existente.valores,
-        quantidadeNova,
-        imagemNova: imagem || "",
-      });
-    } else {
-      const novaLinha = new Array(ultimaColuna).fill("");
-      novaLinha[0] = textoSeguroPlanilha(nome);
-      novaLinha[1] = textoSeguroPlanilha(cor);
-      novaLinha[2] = quantidade;
-      if (colunaImagem) novaLinha[colunaImagem - 1] = imagem ? textoSeguroPlanilha(imagem) : "";
-      novasLinhas.push(novaLinha);
-    }
-  }
+  // Reutiliza a fórmula da planilha com referências relativas à nova linha.
+  const formulaCartao = ultimaLinha >= 2
+    ? abaEstoque.getRange(2, COLUNA_CARTAO, ultimaLinha - 1, 1).getFormulasR1C1().reverse()
+      .find(([formula]) => formula)?.[0]
+    : null;
+  const linhaNova = Math.max(ultimaLinha, obterMaiorLinhaEstoqueHistorica(ss)) + 1;
+  const maximoLinhas = abaEstoque.getMaxRows();
+  if (linhaNova > maximoLinhas) abaEstoque.insertRowsAfter(maximoLinhas, linhaNova - maximoLinhas);
 
-  const linhaHistoricaMaxima = obterMaiorLinhaEstoqueHistorica(ss);
-  const primeiraLinhaNova = Math.max(abaEstoque.getLastRow(), linhaHistoricaMaxima) + 1;
-  if (novasLinhas.length > 0) {
-    const ultimaLinhaNova = primeiraLinhaNova + novasLinhas.length - 1;
-    const linhasFaltantes = ultimaLinhaNova - abaEstoque.getMaxRows();
-    if (linhasFaltantes > 0) abaEstoque.insertRowsAfter(abaEstoque.getMaxRows(), linhasFaltantes);
-  }
-
-  const atualizacoesGravadas = [];
-  let linhasNovasGravadas = false;
+  const dadosProduto = abaEstoque.getRange(linhaNova, 1, 1, COLUNA_PIX);
+  const celulaCartao = formulaCartao ? abaEstoque.getRange(linhaNova, COLUNA_CARTAO) : null;
   try {
-    for (const atualizacao of atualizacoes) {
-      atualizacoesGravadas.push(atualizacao);
-      abaEstoque.getRange(atualizacao.linha, 3).setValue(atualizacao.quantidadeNova);
-      if (atualizacao.imagemNova && colunaImagem) abaEstoque.getRange(atualizacao.linha, colunaImagem).setValue(textoSeguroPlanilha(atualizacao.imagemNova));
-    }
-    if (novasLinhas.length > 0) {
-      linhasNovasGravadas = true;
-      abaEstoque.getRange(primeiraLinhaNova, 1, novasLinhas.length, ultimaColuna).setValues(novasLinhas);
-    }
+    dadosProduto.setValues([[textoSeguroPlanilha(nome), textoSeguroPlanilha(cor), quantidade, precoPix]]);
+    if (celulaCartao) celulaCartao.setFormulasR1C1([[formulaCartao]]);
+    SpreadsheetApp.flush();
   } catch (erro) {
-    const falhasRollback = [];
-    if (linhasNovasGravadas) {
-      try {
-        abaEstoque.getRange(primeiraLinhaNova, 1, novasLinhas.length, ultimaColuna).clearContent();
-      } catch (erroRollback) {
-        falhasRollback.push(erroRollback.message);
-      }
+    try {
+      dadosProduto.clearContent();
+      if (celulaCartao) celulaCartao.clearContent();
+      SpreadsheetApp.flush();
+    } catch (erroRollback) {
+      throw new Error("Não foi possível adicionar o produto ou reverter a gravação. " + erroRollback.message);
     }
-    for (let indice = atualizacoesGravadas.length - 1; indice >= 0; indice--) {
-      const atualizacao = atualizacoesGravadas[indice];
-      try {
-        abaEstoque.getRange(atualizacao.linha, 1, 1, ultimaColuna).setValues([atualizacao.valoresOriginais]);
-      } catch (erroRollback) {
-        falhasRollback.push(erroRollback.message);
-      }
-    }
-    const detalheRollback = falhasRollback.length
-      ? " Falha ao reverter parcialmente a operação: " + falhasRollback.join("; ")
-      : " A operação foi revertida.";
-    throw new Error("Não foi possível adicionar o produto." + detalheRollback + " " + erro.message);
+    throw new Error("Não foi possível adicionar o produto. " + erro.message);
   }
 
   return responderJson({
     ok: true,
     mensagem: "Produto adicionado ao estoque.",
     funcionario: usuario.nome,
-    variantesAdicionadas: novasLinhas.length,
-    variantesAtualizadas: atualizacoes.length,
   });
 }
 
@@ -472,7 +395,10 @@ function removerProduto(ss, usuario, produto) {
   for (let indice = 0; indice < dados.length; indice++) {
     const nomeAtual = String(dados[indice][0] ?? "").trim();
     if (nomeAtual && normalizarChaveVenda(nomeAtual) === chaveProcurada) {
-      linhasEncontradas.push({ linha: indice + 2, valores: dados[indice] });
+      const linha = indice + 2;
+      const formulaCartao = abaEstoque.getRange(linha, COLUNA_CARTAO).getFormula();
+      if (formulaCartao) dados[indice][COLUNA_CARTAO - 1] = formulaCartao;
+      linhasEncontradas.push({ linha, valores: dados[indice] });
     }
   }
   if (linhasEncontradas.length === 0) {

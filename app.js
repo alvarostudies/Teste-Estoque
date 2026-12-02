@@ -3,7 +3,7 @@ const WEB_APP_URL = "https://script.google.com/macros/s/AKfycbw6qXvKfxN1c1w8M9qK
 
 // Centraliza o estado da tela: estoque, rascunhos de vendas e operações em andamento.
 const estado = {
-  itens: [], // { id, linha, nome, cor, quantidadeOriginal, quantidadeAtual, precoOriginal, precoAtual, imagem }
+  itens: [], // { id, linha, nome, cor, quantidadeOriginal, quantidadeAtual, precoPixOriginal, precoPixAtual, precoCartao, imagem }
   itensVenda: [], // Itens da venda em preparação no popup.
   idVendaAtual: null,
   dataVendaPadrao: null,
@@ -74,9 +74,9 @@ const el = {
   modalAdicionarProduto: document.getElementById("modal-adicionar-produto"),
   formAdicionarProduto: document.getElementById("form-adicionar-produto"),
   novoProdutoNome: document.getElementById("novo-produto-nome"),
-  novoProdutoCores: document.getElementById("novo-produto-cores"),
+  novoProdutoCor: document.getElementById("novo-produto-cor"),
   novoProdutoQuantidade: document.getElementById("novo-produto-quantidade"),
-  novoProdutoImagem: document.getElementById("novo-produto-imagem"),
+  novoProdutoPrecoPix: document.getElementById("novo-produto-preco-pix"),
   statusAdicionarProduto: document.getElementById("status-adicionar-produto"),
   btnFecharAdicionarProduto: document.getElementById("btn-fechar-adicionar-produto"),
   btnCancelarAdicionarProduto: document.getElementById("btn-cancelar-adicionar-produto"),
@@ -327,7 +327,7 @@ function obterItensFiltradosEOrdenados() {
   return resultados;
 }
 
-// Normaliza registros do estoque, incluindo o texto de preço no formato PIX / Cartão.
+// Normaliza os registros do estoque com os valores de PIX e Cartão da planilha.
 function normalizarDadosPlanilha(payload) {
   const bruto = Array.isArray(payload)
     ? payload
@@ -346,12 +346,9 @@ function normalizarDadosPlanilha(payload) {
       const nome = String(registro[0] ?? "").trim();
       const cor = String(registro[1] ?? "").trim();
       const qtdNum = Math.max(0, Number.parseInt(registro[2], 10) || 0);
-      const imagem = String(registro[registro.length - 1] ?? "").trim();
-      const urlImagem = imagem.startsWith("http") ? imagem : "";
-      const preco = registro.slice(3).find((valor) => {
-        const texto = String(valor ?? "").trim();
-        return texto && !/^https?:\/\//i.test(texto);
-      }) ?? "";
+      const imagem = registro.slice(3).find((valor) => /^https?:\/\//i.test(String(valor ?? "").trim())) ?? "";
+      const precoPix = /^https?:\/\//i.test(String(registro[3] ?? "")) ? "" : String(registro[3] ?? "").trim();
+      const precoCartao = /^https?:\/\//i.test(String(registro[4] ?? "")) ? "" : String(registro[4] ?? "").trim();
 
       return {
         id: `item-${index + 2}`,
@@ -360,9 +357,10 @@ function normalizarDadosPlanilha(payload) {
         cor,
         quantidadeOriginal: qtdNum,
         quantidadeAtual: qtdNum,
-        precoOriginal: String(preco).trim(),
-        precoAtual: String(preco).trim(),
-        imagem: urlImagem,
+        precoPixOriginal: precoPix,
+        precoPixAtual: precoPix,
+        precoCartao,
+        imagem: String(imagem).trim(),
       };
     }
 
@@ -374,6 +372,9 @@ function normalizarDadosPlanilha(payload) {
       ) || 0
     );
 
+    const [pixLegado, cartaoLegado] = String(registro.preco ?? registro.valor ?? "").split("/");
+    const precoPix = String(registro.precoPix ?? pixLegado).trim();
+
     return {
       id: String(registro.id ?? `item-${registro.linha ?? index + 2}`),
       linha: Number(registro.linha) || index + 2,
@@ -381,8 +382,9 @@ function normalizarDadosPlanilha(payload) {
       cor: String(registro.cor ?? "").trim(),
       quantidadeOriginal: qtdNum,
       quantidadeAtual: qtdNum,
-      precoOriginal: String(registro.preco ?? registro.valor ?? "").trim(),
-      precoAtual: String(registro.preco ?? registro.valor ?? "").trim(),
+      precoPixOriginal: precoPix,
+      precoPixAtual: precoPix,
+      precoCartao: String(registro.precoCartao ?? cartaoLegado ?? "").trim(),
       imagem: String(registro.imagem ?? registro.foto ?? registro.url ?? "").trim(),
     };
   });
@@ -719,38 +721,41 @@ function renderizarTabela() {
     controle.append(btnMenos, spanQtd, btnMais);
     tdQtd.appendChild(controle);
 
-    // Coluna de preço: o conteúdo segue o padrão da planilha (PIX / Cartão).
-    const tdPreco = document.createElement("td");
-    tdPreco.className = "col-preco";
-    tdPreco.dataset.label = "Preço";
+    const tdPix = document.createElement("td");
+    tdPix.className = "col-preco";
+    const rotuloPix = document.createElement("label");
+    rotuloPix.className = "rotulo-preco";
+    rotuloPix.htmlFor = `preco-pix-${item.linha}`;
+    rotuloPix.textContent = "PIX";
 
-    const grupoPreco = document.createElement("div");
-    grupoPreco.className = "grupo-preco";
-    const rotuloPreco = document.createElement("label");
-    rotuloPreco.className = "rotulo-preco";
-    rotuloPreco.htmlFor = `preco-${item.linha}`;
-    rotuloPreco.textContent = "PIX / Cartão";
-
-    const campoPreco = document.createElement("input");
-    campoPreco.type = "text";
-    campoPreco.id = `preco-${item.linha}`;
-    campoPreco.className = "campo-preco";
-    campoPreco.inputMode = "decimal";
-    campoPreco.maxLength = 100;
-    campoPreco.autocomplete = "off";
-    campoPreco.placeholder = "Ex.: 100,00 / 110,00";
-    campoPreco.setAttribute("aria-label", `Preço PIX / Cartão de ${item.nome || "produto"}`);
-    campoPreco.value = item.precoAtual;
-    campoPreco.addEventListener("input", () => {
-      item.precoAtual = campoPreco.value;
+    const campoPix = document.createElement("input");
+    campoPix.type = "text";
+    campoPix.id = rotuloPix.htmlFor;
+    campoPix.className = "campo-preco";
+    campoPix.inputMode = "decimal";
+    campoPix.maxLength = 100;
+    campoPix.autocomplete = "off";
+    campoPix.placeholder = "Ex.: 100,00";
+    campoPix.setAttribute("aria-label", `Preço PIX de ${item.nome || "produto"}`);
+    campoPix.value = item.precoPixAtual;
+    campoPix.addEventListener("input", () => {
+      item.precoPixAtual = campoPix.value;
       tr.classList.toggle("alterada", itemTemAlteracoes(item));
       atualizarBarraSalvar();
     });
+    tdPix.append(rotuloPix, campoPix);
 
-    grupoPreco.append(rotuloPreco, campoPreco);
-    tdPreco.appendChild(grupoPreco);
+    const tdCartao = document.createElement("td");
+    tdCartao.className = "col-preco";
+    const rotuloCartao = document.createElement("span");
+    rotuloCartao.className = "rotulo-preco";
+    rotuloCartao.textContent = "Cartão";
+    const valorCartao = document.createElement("span");
+    valorCartao.className = "valor-cartao";
+    valorCartao.textContent = item.precoCartao || "—";
+    tdCartao.append(rotuloCartao, valorCartao);
 
-    tr.append(tdProduto, tdCor, tdQtd, tdPreco);
+    tr.append(tdProduto, tdCor, tdQtd, tdPix, tdCartao);
     fragmento.appendChild(tr);
   }
 
@@ -774,7 +779,7 @@ function alterarQuantidade(id, delta) {
 // Indica se a quantidade ou o preço local difere do último valor confirmado.
 function itemTemAlteracoes(item) {
   return item.quantidadeAtual !== item.quantidadeOriginal ||
-    String(item.precoAtual ?? "").trim() !== String(item.precoOriginal ?? "").trim();
+    String(item.precoPixAtual ?? "").trim() !== String(item.precoPixOriginal ?? "").trim();
 }
 
 // Retorna os produtos cuja quantidade ou preço difere da última confirmação.
@@ -800,7 +805,7 @@ function atualizarBarraSalvar() {
 function descartarAlteracoes() {
   for (const item of estado.itens) {
     item.quantidadeAtual = item.quantidadeOriginal;
-    item.precoAtual = item.precoOriginal;
+    item.precoPixAtual = item.precoPixOriginal;
   }
   renderizarTabela();
   atualizarBarraSalvar();
@@ -925,40 +930,33 @@ function iniciarAdicaoProduto(evento) {
   if (!verificarSemAlteracoesPendentes()) return;
 
   const nome = el.novoProdutoNome.value.trim();
-  const cores = el.novoProdutoCores.value
-    .split(/[,;\n]+/)
-    .map((cor) => cor.trim())
-    .filter(Boolean)
-    .filter((cor, indice, todas) => todas.findIndex((outra) => normalizar(outra) === normalizar(cor)) === indice);
+  const cor = el.novoProdutoCor.value.trim();
   const quantidade = Number(el.novoProdutoQuantidade.value);
-  const imagem = el.novoProdutoImagem.value.trim();
+  const precoPix = el.novoProdutoPrecoPix.value.trim();
 
-  if (!nome || nome.length > 150 || cores.length === 0 || cores.length > 50) {
-    el.statusAdicionarProduto.textContent = "Informe o nome e de 1 a 50 cores válidas.";
-    el.statusAdicionarProduto.hidden = false;
-    return;
-  }
-  if (!el.novoProdutoQuantidade.value || !Number.isSafeInteger(quantidade) || quantidade < 0) {
-    el.statusAdicionarProduto.textContent = "A quantidade deve ser um número inteiro igual ou maior que zero.";
-    el.statusAdicionarProduto.hidden = false;
-    return;
-  }
-  if (imagem) {
-    let urlValida = false;
-    try {
-      const url = new URL(imagem);
-      urlValida = url.protocol === "http:" || url.protocol === "https:";
-    } catch (erro) {
-      urlValida = false;
-    }
-    if (!urlValida) {
-      el.statusAdicionarProduto.textContent = "O link da foto deve começar com http:// ou https://.";
-      el.statusAdicionarProduto.hidden = false;
-      return;
-    }
+  const nomeNormalizado = normalizar(nome);
+  const corNormalizada = normalizar(cor);
+  const valorDigitado = precoPix.replace(/^R\$\s*/i, "").trim();
+  let mensagem = "";
+
+  if (!nomeNormalizado || nome.length > 150) {
+    mensagem = "Informe o nome do produto.";
+  } else if (!corNormalizada || cor.length > 100 || /[,;]/.test(cor)) {
+    mensagem = "Informe uma cor por vez.";
+  } else if (!Number.isSafeInteger(quantidade) || quantidade < 1) {
+    mensagem = "A quantidade deve ser um número inteiro maior que zero.";
+  } else if (!/^(?:\d+(?:[,.]\d{1,2})?|\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?)$/.test(valorDigitado)) {
+    mensagem = "Informe um valor válido para o PIX. Exemplo: 100,00.";
+  } else if (estado.itens.some((item) => normalizar(item.nome) === nomeNormalizado &&
+      normalizar(item.cor) === corNormalizada)) {
+    mensagem = "Já existe um produto com esse nome e essa cor.";
   }
 
-  estado.produtoPendente = { nome, cores, quantidade, imagem };
+  el.statusAdicionarProduto.textContent = mensagem;
+  el.statusAdicionarProduto.hidden = !mensagem;
+  if (mensagem) return;
+
+  estado.produtoPendente = { nome, cor, quantidade, precoPix };
   fecharModalAdicionarProduto();
   abrirModalSenha("adicionarProduto");
 }
@@ -1675,7 +1673,7 @@ function abrirModalSenha(operacao = "estoque") {
           ? "Digite sua senha de funcionário para adicionar o produto à planilha."
           : operacao === "removerProduto"
             ? `Digite sua senha de funcionário para remover ${estado.produtoPendente?.nome || "o produto"} e todas as cores dele da planilha.`
-            : "Digite sua senha de funcionário para salvar as quantidades e os preços na planilha.";
+            : "Digite sua senha de funcionário para salvar as quantidades e os preços PIX na planilha.";
   }
   if (el.labelSenhaFuncionario) {
     el.labelSenhaFuncionario.textContent = operacao === "venda"
@@ -1748,21 +1746,11 @@ async function salvarAlteracoesComSenha(evento) {
     cor: item.cor,
     quantidadeAnterior: item.quantidadeOriginal,
     quantidadeNova: Math.max(0, item.quantidadeAtual),
-    precoAnterior: String(item.precoOriginal ?? "").trim(),
-    precoNovo: String(item.precoAtual ?? "").trim(),
+    precoPixAnterior: item.precoPixOriginal,
+    precoPixNovo: item.precoPixAtual.trim(),
   }));
 
   if (alterados.length === 0) return;
-
-  const precoInvalido = estado.itens.find((item) =>
-    itemTemAlteracoes(item) && String(item.precoAtual ?? "").split("/").length > 2
-  );
-  if (precoInvalido) {
-    el.erroSenha.textContent = "Informe um preço PIX e, se necessário, um preço para cartão, separados por uma única barra (/).";
-    el.erroSenha.hidden = false;
-    document.getElementById(`preco-${precoInvalido.linha}`)?.focus();
-    return;
-  }
 
   estado.salvando = true;
   el.erroSenha.hidden = true;
@@ -1775,7 +1763,7 @@ async function salvarAlteracoesComSenha(evento) {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({
-        acao: "salvar",
+        acao: "salvarestoque",
         senha,
         alteracoes: alterados,
       }),
@@ -1796,11 +1784,15 @@ async function salvarAlteracoesComSenha(evento) {
       return;
     }
 
-    // Confirma as novas quantidades como base atual
+    const itensSalvos = new Map(resultado.itens.map((item) => [item.linha, item]));
     for (const item of estado.itens) {
-      item.quantidadeOriginal = item.quantidadeAtual;
-      item.precoOriginal = String(item.precoAtual ?? "").trim();
-      item.precoAtual = item.precoOriginal;
+      const salvo = itensSalvos.get(item.linha);
+      if (!salvo) continue;
+      item.quantidadeOriginal = salvo.quantidade;
+      item.quantidadeAtual = salvo.quantidade;
+      item.precoPixOriginal = salvo.precoPix;
+      item.precoPixAtual = salvo.precoPix;
+      item.precoCartao = salvo.precoCartao;
     }
 
     estado.salvando = false;
@@ -2074,7 +2066,7 @@ el.btnLimparFiltros?.addEventListener("click", () => {
 
 el.btnRecarregarEstoque?.addEventListener("click", recarregarEstoqueManualmente);
 el.btnDescartar?.addEventListener("click", descartarAlteracoes);
-el.btnAbrirSalvar?.addEventListener("click", abrirModalSenha);
+el.btnAbrirSalvar?.addEventListener("click", () => abrirModalSenha());
 el.btnCancelarModal?.addEventListener("click", fecharModalSenha);
 el.modalSenha?.addEventListener("cancel", (evento) => {
   evento.preventDefault();

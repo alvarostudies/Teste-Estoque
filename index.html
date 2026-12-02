@@ -106,7 +106,8 @@
               <th>Produto</th>
               <th>Cor</th>
               <th class="col-qtd">Quantidade</th>
-              <th>Preço (PIX / Cartão)</th>
+              <th scope="col">PIX</th>
+              <th scope="col">Cartão</th>
             </tr>
           </thead>
           <tbody id="corpo-estoque">
@@ -127,11 +128,13 @@
                   <button type="button" class="btn-qtd btn-mais" aria-label="Aumentar quantidade">+</button>
                 </div>
               </td>
-              <td class="col-preco" data-label="Preço">
-                <div class="grupo-preco">
-                  <label class="rotulo-preco" for="preco-exemplo">PIX / Cartão</label>
-                  <input type="text" id="preco-exemplo" class="campo-preco" inputmode="decimal" placeholder="Ex.: 100,00 / 110,00" />
-                </div>
+              <td class="col-preco">
+                <label class="rotulo-preco" for="preco-exemplo">PIX</label>
+                <input type="text" id="preco-exemplo" class="campo-preco" inputmode="decimal" aria-label="Preço PIX" disabled />
+              </td>
+              <td class="col-preco">
+                <span class="rotulo-preco">Cartão</span>
+                <span class="valor-cartao">—</span>
               </td>
             </tr>
           </tbody>
@@ -239,13 +242,12 @@
     </form>
   </dialog>
 
-  <!-- Popup para cadastrar um produto e suas variantes de cor. -->
+  <!-- Popup para cadastrar um produto. -->
   <dialog id="modal-adicionar-produto" class="modal-venda modal-produto" aria-labelledby="titulo-modal-adicionar-produto">
     <form id="form-adicionar-produto" class="modal-conteudo form-venda">
       <div class="modal-venda-cabecalho">
         <div>
           <h2 id="titulo-modal-adicionar-produto">Adicionar Produto</h2>
-          <p class="modal-descricao">Informe os dados do produto. A quantidade será aplicada a cada cor.</p>
         </div>
         <button type="button" id="btn-fechar-adicionar-produto" class="btn-fechar-modal" aria-label="Fechar cadastro de produto">×</button>
       </div>
@@ -256,17 +258,16 @@
           <input type="text" id="novo-produto-nome" maxlength="150" autocomplete="off" required />
         </div>
         <div class="campo-modal">
-          <label for="novo-produto-cores">Cores</label>
-          <input type="text" id="novo-produto-cores" maxlength="500" placeholder="Ex.: BR, CN, CN/OFF" autocomplete="off" required />
-          <small>Separe as cores por vírgula.</small>
+          <label for="novo-produto-cor">Cor</label>
+          <input type="text" id="novo-produto-cor" maxlength="100" placeholder="Ex.: CN/OFF" autocomplete="off" required />
         </div>
         <div class="campo-modal">
-          <label for="novo-produto-quantidade">Quantidade por cor</label>
-          <input type="number" id="novo-produto-quantidade" min="0" step="1" inputmode="numeric" required />
+          <label for="novo-produto-quantidade">Quantidade</label>
+          <input type="number" id="novo-produto-quantidade" min="1" step="1" inputmode="numeric" required />
         </div>
         <div class="campo-modal">
-          <label for="novo-produto-imagem">Link para foto (opcional)</label>
-          <input type="url" id="novo-produto-imagem" maxlength="2000" placeholder="https://..." autocomplete="url" />
+          <label for="novo-produto-preco-pix">Valor PIX</label>
+          <input type="text" id="novo-produto-preco-pix" inputmode="decimal" maxlength="100" placeholder="Ex.: 100,00" autocomplete="off" required />
         </div>
       </div>
 
@@ -356,7 +357,7 @@
     <form id="form-salvar-estoque" method="dialog" class="modal-conteudo">
       <h2 id="modal-senha-titulo">Confirmar alterações</h2>
       <p id="modal-senha-descricao" class="modal-descricao">
-        Digite sua senha de funcionário para salvar as quantidades e os preços na planilha.
+        Digite sua senha de funcionário para salvar as quantidades e os preços PIX na planilha.
       </p>
 
       <div class="campo-modal">
