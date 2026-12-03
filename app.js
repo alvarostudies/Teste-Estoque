@@ -849,34 +849,16 @@ function fecharModalRemoverProduto() {
   else el.modalRemoverProduto.removeAttribute("open");
 }
 
-// Agrupa as linhas da planilha por produto, mantendo juntas todas as variantes de cor.
-function obterProdutosAgrupados() {
-  const grupos = new Map();
-  for (const item of estado.itens) {
-    const chave = normalizar(item.nome);
-    if (!chave) continue;
-    if (!grupos.has(chave)) grupos.set(chave, { nome: item.nome, variantes: [], quantidadeTotal: 0 });
-    const grupo = grupos.get(chave);
-    grupo.variantes.push(item);
-    grupo.quantidadeTotal += item.quantidadeAtual;
-  }
-  return Array.from(grupos.values()).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
-}
-
-function descreverVariantesProduto(grupo) {
-  return grupo.variantes.map((item) => `${item.cor || "Sem cor"} (${item.quantidadeAtual})`).join(", ");
-}
-
-// Pesquisa pelo nome ou pelas cores e permite escolher o produto completo para remoção.
+// Pesquisa pelo nome ou pela cor e mostra cada linha do estoque como uma opção.
 function renderizarResultadosRemocao() {
   const termo = normalizar(el.buscaProdutoRemover.value);
+  const selecionado = estado.produtoSelecionadoRemover;
   el.resultadosProdutosRemover.innerHTML = "";
-  el.produtoSelecionadoRemover.hidden = !estado.produtoSelecionadoRemover;
-  if (estado.produtoSelecionadoRemover) {
-    el.nomeSelecionadoRemover.textContent = estado.produtoSelecionadoRemover.nome;
+  el.produtoSelecionadoRemover.hidden = !selecionado;
+  if (selecionado) {
+    el.nomeSelecionadoRemover.textContent = selecionado.nome;
     el.detalhesSelecionadoRemover.textContent =
-      `Cores: ${descreverVariantesProduto(estado.produtoSelecionadoRemover)}. ` +
-      `Total em estoque: ${estado.produtoSelecionadoRemover.quantidadeTotal}.`;
+      `${selecionado.cor || "Sem cor"} · Em estoque: ${selecionado.quantidadeAtual}`;
   }
 
   if (!termo) {
@@ -884,10 +866,9 @@ function renderizarResultadosRemocao() {
     return;
   }
 
-  const resultados = obterProdutosAgrupados().filter((grupo) =>
-    normalizar(grupo.nome).includes(termo) ||
-    grupo.variantes.some((item) => normalizar(item.cor).includes(termo))
-  );
+  const resultados = estado.itens
+    .filter((item) => item.nome && normalizar(`${item.nome} ${item.cor}`).includes(termo))
+    .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR") || a.cor.localeCompare(b.cor, "pt-BR"));
   if (resultados.length === 0) {
     el.mensagemProdutosRemover.textContent = "Nenhum produto encontrado.";
     return;
@@ -897,17 +878,17 @@ function renderizarResultadosRemocao() {
     ? `Mostrando os primeiros 30 de ${resultados.length} resultados.`
     : `${resultados.length} produto(s) encontrado(s).`;
   const fragmento = document.createDocumentFragment();
-  for (const grupo of resultados.slice(0, 30)) {
+  for (const item of resultados.slice(0, 30)) {
     const linha = document.createElement("li");
     linha.className = "produto-remover-resultado";
     const dados = document.createElement("div");
     dados.className = "produto-remover-dados";
     const nome = document.createElement("p");
     nome.className = "produto-remover-nome";
-    nome.textContent = grupo.nome;
+    nome.textContent = item.nome;
     const detalhe = document.createElement("p");
     detalhe.className = "produto-remover-detalhe";
-    detalhe.textContent = `${grupo.variantes.length} cor(es) · ${descreverVariantesProduto(grupo)}`;
+    detalhe.textContent = `${item.cor || "Sem cor"} · Em estoque: ${item.quantidadeAtual}`;
     dados.append(nome, detalhe);
 
     const botao = document.createElement("button");
@@ -915,7 +896,7 @@ function renderizarResultadosRemocao() {
     botao.className = "btn btn-secundario";
     botao.textContent = "Selecionar";
     botao.addEventListener("click", () => {
-      estado.produtoSelecionadoRemover = grupo;
+      estado.produtoSelecionadoRemover = item;
       renderizarResultadosRemocao();
     });
     linha.append(dados, botao);
@@ -963,7 +944,8 @@ function iniciarAdicaoProduto(evento) {
 
 function iniciarRemocaoProduto() {
   if (!estado.produtoSelecionadoRemover || !verificarSemAlteracoesPendentes()) return;
-  estado.produtoPendente = { nome: estado.produtoSelecionadoRemover.nome };
+  const { nome, cor, linha } = estado.produtoSelecionadoRemover;
+  estado.produtoPendente = { nome, cor, linha };
   fecharModalRemoverProduto();
   abrirModalSenha("removerProduto");
 }
@@ -1672,7 +1654,7 @@ function abrirModalSenha(operacao = "estoque") {
         : operacao === "adicionarProduto"
           ? "Digite sua senha de funcionário para adicionar o produto à planilha."
           : operacao === "removerProduto"
-            ? `Digite sua senha de funcionário para remover ${estado.produtoPendente?.nome || "o produto"} e todas as cores dele da planilha.`
+            ? `Digite sua senha de funcionário para remover “${estado.produtoPendente.nome}” (${estado.produtoPendente.cor || "sem cor"}) da planilha.`
             : "Digite sua senha de funcionário para salvar as quantidades e os preços PIX na planilha.";
   }
   if (el.labelSenhaFuncionario) {
@@ -1825,7 +1807,8 @@ async function executarOperacaoProdutoComSenha(senha, operacao) {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({
-        acao: operacao === "adicionarProduto" ? "adicionarproduto" : "removerproduto",
+        // A ação nova impede que um servidor antigo remova todas as cores pelo nome.
+        acao: operacao === "adicionarProduto" ? "adicionarproduto" : "removeritemestoque",
         senha,
         produto: estado.produtoPendente,
       }),

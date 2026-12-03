@@ -150,7 +150,7 @@ function doPost(e) {
     if (acao === "adicionarproduto") {
       return adicionarProduto(ss, usuario, dados.produto);
     }
-    if (acao === "removerproduto") {
+    if (acao === "removeritemestoque" || acao === "removerproduto") {
       return removerProduto(ss, usuario, dados.produto);
     }
     if (acao !== "salvarestoque" && acao !== "salvar") {
@@ -375,63 +375,52 @@ function adicionarProduto(ss, usuario, produto) {
   });
 }
 
-// Remove todas as cores de um produto sem apagar linhas, evitando deslocar referências de vendas.
+// Limpa a linha selecionada para preservar os números de linha referenciados em vendas.
 function removerProduto(ss, usuario, produto) {
   const nome = String(produto?.nome ?? "").trim();
-  if (!nome || nome.length > 150) {
-    return responderJson({ ok: false, mensagem: "Selecione um produto válido para remover." });
+  const cor = produto?.cor;
+  const linha = produto?.linha;
+  if (!nome || typeof cor !== "string" || !Number.isInteger(linha) || linha < 2) {
+    return responderJson({ ok: false, mensagem: "Atualize a página e selecione o item que deseja remover." });
   }
 
   const abaEstoque = ss.getSheetByName(ABA_ESTOQUE);
   if (!abaEstoque) return responderJson({ ok: false, mensagem: "Aba 'Estoque' não encontrada." });
-  const ultimaLinha = abaEstoque.getLastRow();
-  const colunasEstoque = obterColunasEstoque(abaEstoque);
-  const ultimaColuna = colunasEstoque.ultimaColuna;
-  if (ultimaLinha < 2) return responderJson({ ok: false, mensagem: "O estoque está vazio." });
-
-  const dados = abaEstoque.getRange(2, 1, ultimaLinha - 1, ultimaColuna).getValues();
-  const chaveProcurada = normalizarChaveVenda(nome);
-  const linhasEncontradas = [];
-  for (let indice = 0; indice < dados.length; indice++) {
-    const nomeAtual = String(dados[indice][0] ?? "").trim();
-    if (nomeAtual && normalizarChaveVenda(nomeAtual) === chaveProcurada) {
-      const linha = indice + 2;
-      const formulaCartao = abaEstoque.getRange(linha, COLUNA_CARTAO).getFormula();
-      if (formulaCartao) dados[indice][COLUNA_CARTAO - 1] = formulaCartao;
-      linhasEncontradas.push({ linha, valores: dados[indice] });
-    }
-  }
-  if (linhasEncontradas.length === 0) {
-    return responderJson({ ok: false, mensagem: "O produto não foi encontrado no estoque. Atualize a lista e tente novamente." });
+  const mensagemItemAlterado = "O item selecionado não está mais nessa linha. Atualize o estoque e tente novamente.";
+  if (linha > abaEstoque.getLastRow()) {
+    return responderJson({ ok: false, mensagem: mensagemItemAlterado });
   }
 
-  const linhasRemovidas = [];
+  const { ultimaColuna } = obterColunasEstoque(abaEstoque);
+  const intervalo = abaEstoque.getRange(linha, 1, 1, ultimaColuna);
+  const [valores] = intervalo.getValues();
+  const [nomeAtual, corAtual] = valores;
+  if (String(nomeAtual ?? "").trim() !== nome || String(corAtual ?? "").trim() !== cor.trim()) {
+    return responderJson({ ok: false, mensagem: mensagemItemAlterado });
+  }
+
+  const [formulas] = intervalo.getFormulas();
+  const conteudoOriginal = valores.map((valor, indice) =>
+    formulas[indice] || (typeof valor === "string" ? textoSeguroPlanilha(valor) : valor)
+  );
   try {
-    for (const item of linhasEncontradas) {
-      linhasRemovidas.push(item);
-      abaEstoque.getRange(item.linha, 1, 1, ultimaColuna).clearContent();
-    }
+    intervalo.clearContent();
+    SpreadsheetApp.flush();
   } catch (erro) {
-    const falhasRollback = [];
-    for (let indice = linhasRemovidas.length - 1; indice >= 0; indice--) {
-      const item = linhasRemovidas[indice];
-      try {
-        abaEstoque.getRange(item.linha, 1, 1, ultimaColuna).setValues([item.valores]);
-      } catch (erroRollback) {
-        falhasRollback.push(erroRollback.message);
-      }
+    try {
+      intervalo.setValues([conteudoOriginal]);
+      SpreadsheetApp.flush();
+    } catch (erroRollback) {
+      throw new Error("Não foi possível remover o produto ou restaurar os dados. " + erroRollback.message);
     }
-    const detalheRollback = falhasRollback.length
-      ? " Falha ao restaurar parcialmente os dados: " + falhasRollback.join("; ")
-      : " Os dados foram restaurados.";
-    throw new Error("Não foi possível remover o produto." + detalheRollback + " " + erro.message);
+    throw new Error("Não foi possível remover o produto. Os dados foram restaurados. " + erro.message);
   }
 
   return responderJson({
     ok: true,
     mensagem: "Produto removido do estoque.",
     funcionario: usuario.nome,
-    variantesRemovidas: linhasEncontradas.length,
+    variantesRemovidas: 1,
   });
 }
 
